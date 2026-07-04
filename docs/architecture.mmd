@@ -1,0 +1,68 @@
+%% docs/architecture.mmd — this repo's own internal structure.
+%% Hand-authored, not generated — companion to the fleet-wide diagram convention
+%% from ferraroroberto/fleet-config#256. Update this diagram in the same PR as
+%% any material structural change (a tool added/removed, a transport reworked,
+%% a module split or renamed) — same anti-staleness contract as this repo's
+%% own `.fleet.toml` `description` field.
+
+flowchart TB
+  subgraph launchers["Launchers"]
+    STDIOBAT["run_stdio.bat"]
+    HTTPBAT["run_http.bat"]
+    TESTBAT["run_self_test.bat"]
+  end
+
+  subgraph entry["src/onedrive_mcp/__main__.py"]
+    MAIN["main()\n--stdio | --http | --self-test"]
+  end
+  STDIOBAT --> MAIN
+  HTTPBAT --> MAIN
+  TESTBAT --> MAIN
+
+  CONFIG["config.py\nload_settings() -> frozen Settings\nreads .env (ONEDRIVE_CLIENT_ID, MCP_* keys)"]
+  MAIN --> CONFIG
+
+  subgraph auth["Graph auth"]
+    AUTHGRAPH["auth_graph.py\nGraphAuth — MSAL PublicClientApplication\nauthority=/consumers, token cache on disk"]
+  end
+  CONFIG --> AUTHGRAPH
+
+  subgraph graph["graph_client.py"]
+    GRAPHCLIENT["GraphClient\nlist_children · search · get_item · download\nretry/backoff on 429/503, pagination via opaque page_token"]
+  end
+  AUTHGRAPH --> GRAPHCLIENT
+
+  subgraph serverpy["server.py"]
+    BUILDAPP["build_app(settings)\nFastMCP + 5 read-only @app.tool()s:\nlist_root · list_folder · search_files ·\nget_item_metadata · download_file_content"]
+    BUILDHTTP["build_http_application(settings)\nwraps build_app() in a Starlette ASGI app"]
+  end
+  GRAPHCLIENT --> BUILDAPP
+  BUILDAPP --> BUILDHTTP
+
+  subgraph oauth["auth_oauth.py — single-user OAuth 2.1 AS"]
+    GATEWAY["OAuthGateway\n/.well-known/oauth-authorization-server\n/.well-known/oauth-protected-resource\n/register · /authorize · /token\nPKCE-bound codes, JWT access tokens, disk-persisted refresh tokens"]
+    MIDDLEWARE["BearerAuthMiddleware\nguards /mcp*, emits RFC 9728 401 challenge"]
+  end
+  BUILDHTTP --> GATEWAY
+  BUILDHTTP --> MIDDLEWARE
+
+  MAIN -->|--stdio| STDIORUN["FastMCP app.run()\nstdio transport (JSON-RPC on stdout)"]
+  BUILDAPP --> STDIORUN
+  STDIORUN --> CLAUDELOCAL["Claude Desktop / Claude Code\n(same machine)"]
+
+  MAIN -->|--http| UVICORN["uvicorn.run(asgi, 127.0.0.1:8080)"]
+  BUILDHTTP --> UVICORN
+  UVICORN --> FUNNEL["Tailscale Funnel\n(public HTTPS on the tailnet MagicDNS name)"]
+  FUNNEL --> CLAUDECLOUD["claude.ai web / Claude mobile\n(OAuth 2.1 client via Custom Connector)"]
+
+  MAIN -->|--self-test| SELFTEST["_run_self_test()\ninteractive MSAL sign-in, list root, exit"]
+  AUTHGRAPH --> SELFTEST
+  GRAPHCLIENT --> SELFTEST
+
+  GRAPHCLIENT -->|REST over HTTPS| MSGRAPH["Microsoft Graph API\ngraph.microsoft.com/v1.0/me/drive/*"]
+  AUTHGRAPH -->|token acquisition| MSAUTH["login.microsoftonline.com/consumers\n(MSAL, personal MSA accounts only)"]
+
+  subgraph tests["tests/"]
+    TESTFILE["test_graph_client_download.py\nGraphClient.download() fallback path,\nhttpx.MockTransport, no real network calls"]
+  end
+  TESTFILE -.->|exercises| GRAPHCLIENT
