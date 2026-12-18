@@ -61,7 +61,7 @@ mcp-personal-onedrive/
 
 This is the step-by-step you (or Claude in a future session) will follow to go from an empty checkout to a working connector on your phone. Each phase is self-contained — you can stop at the end of any phase and still have something useful.
 
-> Throughout, `<repo>` means `E:\automation\mcp-personal-onedrive` (or wherever you cloned this).
+> Throughout, `<repo>` means the folder you cloned this into — in a fleet checkout, `~/.fleet/root/mcp-personal-onedrive`. Where a tool needs an absolute path (the Claude Desktop JSON below), expand it first.
 
 ## Phase 0 — Install dependencies
 
@@ -157,7 +157,7 @@ What you should see:
      FILE       1234567  Some-file.pdf
      ...
 
-   Token cache saved to E:\automation\mcp-personal-onedrive\.token_cache.bin
+   Token cache saved to <repo>\.token_cache.bin
    You can now run the server in stdio or HTTP mode.
    ```
 
@@ -182,7 +182,7 @@ You should see nothing on stdout (the JSON-RPC channel) and a couple of MSAL log
 ```powershell
 claude mcp add personal-onedrive `
   --scope user `
-  -- "E:\automation\mcp-personal-onedrive\.venv\Scripts\python.exe" -m onedrive_mcp --stdio
+  -- "<repo>\.venv\Scripts\python.exe" -m onedrive_mcp --stdio
 ```
 
 Then in any Claude Code session:
@@ -199,7 +199,7 @@ Edit `%APPDATA%\Claude\claude_desktop_config.json` and add an entry inside `mcpS
 {
   "mcpServers": {
     "personal-onedrive": {
-      "command": "E:\\automation\\mcp-personal-onedrive\\.venv\\Scripts\\python.exe",
+      "command": "<repo>\\.venv\\Scripts\\python.exe",
       "args": ["-m", "onedrive_mcp", "--stdio"],
       "env": {}
     }
