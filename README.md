@@ -42,11 +42,13 @@ Two transports:
 mcp-personal-onedrive/
 ├── src/onedrive_mcp/
 │   ├── __main__.py        # `python -m onedrive_mcp [--stdio|--http|--self-test]`
-│   ├── server.py          # FastMCP app + tool registrations + transport wiring
+│   ├── server.py          # FastMCP app + tool registrations + transport wiring + security-headers layer
 │   ├── auth_graph.py      # MSAL /consumers flow + token cache
 │   ├── auth_oauth.py      # Single-user OAuth 2.1 AS (gateway in front of /mcp)
 │   ├── graph_client.py    # Microsoft Graph REST wrapper
 │   └── config.py          # .env loader
+├── scripts/               # vendored security ratchet + gate runner
+├── tests/                 # unit tests; tests/security holds the header test and vendored contract checks
 ├── run_stdio.bat
 ├── run_http.bat
 ├── run_self_test.bat
@@ -54,6 +56,10 @@ mcp-personal-onedrive/
 ├── pyproject.toml
 └── .env.sample
 ```
+
+## Gate
+
+`scripts/run_ratchets.py --tests <venv python> -m pytest -q` runs the tests and the security ratchet (`docs/security-ratchet.md`); its baseline `.ratchets/security.json` is empty. The exact command and scanner prerequisites are in `CLAUDE.md`.
 
 ---
 
