@@ -43,16 +43,16 @@ class GraphAuth:
         if self._cache_path.exists():
             try:
                 self._cache.deserialize(self._cache_path.read_text(encoding="utf-8"))
-                logger.debug("Loaded token cache from %s", self._cache_path)
+                logger.debug("Loaded MSAL cache from %s", self._cache_path)
             except OSError as exc:
-                logger.warning("Could not read token cache %s: %s", self._cache_path, exc)
+                logger.warning("Could not read MSAL cache %s: %s", self._cache_path, exc)
 
     def _save_cache(self) -> None:
         if not self._cache.has_state_changed:
             return
         self._cache_path.parent.mkdir(parents=True, exist_ok=True)
         self._cache_path.write_text(self._cache.serialize(), encoding="utf-8")
-        logger.debug("Saved token cache to %s", self._cache_path)
+        logger.debug("Saved MSAL cache to %s", self._cache_path)
 
     def get_access_token(self, *, allow_interactive: bool = False) -> str:
         """Return a valid Microsoft Graph access token. Tries silent acquisition

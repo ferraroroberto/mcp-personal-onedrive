@@ -532,7 +532,7 @@ class BearerAuthMiddleware:
             await _send_401(send, self.gateway.metadata_url, "token expired")
             return
         except jwt.InvalidTokenError as exc:
-            logger.info("Rejected bearer token: %s", exc)
+            logger.info("Rejected bearer JWT: %s", exc)
             await _send_401(send, self.gateway.metadata_url, "invalid token")
             return
 

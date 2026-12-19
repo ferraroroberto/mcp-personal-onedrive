@@ -35,9 +35,11 @@ flowchart TB
   subgraph serverpy["server.py"]
     BUILDAPP["build_app(settings)\nFastMCP + 5 read-only @app.tool()s:\nlist_root · list_folder · search_files ·\nget_item_metadata · download_file_content"]
     BUILDHTTP["build_http_application(settings)\nwraps build_app() in a Starlette ASGI app"]
+    SECHEADERS["SecurityHeadersMiddleware\nX-Frame-Options · nosniff · Referrer-Policy on every response"]
   end
   GRAPHCLIENT --> BUILDAPP
   BUILDAPP --> BUILDHTTP
+  BUILDHTTP --> SECHEADERS
 
   subgraph oauth["auth_oauth.py — single-user OAuth 2.1 AS"]
     GATEWAY["OAuthGateway\n/.well-known/oauth-authorization-server\n/.well-known/oauth-protected-resource\n/register · /authorize · /token\nPKCE-bound codes, JWT access tokens, disk-persisted refresh tokens"]
@@ -66,3 +68,6 @@ flowchart TB
     TESTFILE["test_graph_client_download.py\nGraphClient.download() fallback path,\nhttpx.MockTransport, no real network calls"]
   end
   TESTFILE -.->|exercises| GRAPHCLIENT
+  HEADERTEST["security/test_security_headers.py\nSecurityHeadersMiddleware response headers"]
+  HEADERTEST -.->|exercises| SECHEADERS
+  RATCHET["scripts/run_ratchets.py\nsecurity ratchet, empty baseline .ratchets/security.json"]

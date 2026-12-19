@@ -113,5 +113,5 @@ def _load_or_create_jwt_secret(state_path: Path, *, persist: bool) -> Optional[s
     state_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"jwt_secret": secret, "clients": {}, "refresh_tokens": {}}
     state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    logger.info("Generated new JWT secret -> %s", state_path)
+    logger.info("Generated new JWT signing key at %s", state_path)
     return secret

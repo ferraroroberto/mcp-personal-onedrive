@@ -13,6 +13,36 @@ from .graph_client import DEFAULT_DOWNLOAD_LIMIT, GraphClient
 
 logger = logging.getLogger(__name__)
 
+_SECURITY_HEADERS = (
+    (b"x-frame-options", b"DENY"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+)
+
+
+class SecurityHeadersMiddleware:
+    """Pure-ASGI layer that adds the framing, sniffing and referrer headers to
+    every HTTP response. Pure ASGI so streamed (SSE) bodies are never buffered.
+    The sign-in page is the only HTML this server renders, and it must never be
+    framed by another site."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                present = {name.lower() for name, _ in message.get("headers", [])}
+                extra = [(n, v) for n, v in _SECURITY_HEADERS if n not in present]
+                message = {**message, "headers": [*message.get("headers", []), *extra]}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
 
 def build_app(settings: Settings) -> tuple[FastMCP, GraphClient]:
     """Build the FastMCP app and register all read-only OneDrive tools.
@@ -135,6 +165,7 @@ def build_http_application(settings: Settings):
     routes = list(gateway.routes()) + [Mount("/", app=inner)]
     parent = Starlette(routes=routes, lifespan=lifespan)
     parent.add_middleware(BearerAuthMiddleware, gateway=gateway, protected_prefix="/mcp")
+    parent.add_middleware(SecurityHeadersMiddleware)
 
     parent.state.gateway = gateway
     parent.state.graph = graph
