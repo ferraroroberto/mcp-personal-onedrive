@@ -3,7 +3,7 @@
 Contract tests for the other remote-control controls (redirect-safe outbound fetch, webhook
 replay, socket tickets) do not apply here: this server has no webhook route, no WebSocket and
 fetches no URL a caller names (Graph is the only upstream, at a fixed host), so
-tests/security/test_security_contract.py.template stays a template.
+tests/api/security/test_security_contract.py.template stays a template.
 """
 from __future__ import annotations
 
