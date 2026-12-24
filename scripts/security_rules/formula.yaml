@@ -1,0 +1,101 @@
+# Semgrep rules of the `formula` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: csv-write-without-safe-export
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A CSV file is written without `safe_export`. Text that starts with `=`, `+`, `-` or `@` runs as a
+      formula on the PC of whoever opens the file. Use `safe_csv_writer` or `safe_dict_writer`.
+    metadata: {cwe: "CWE-1236"}
+    pattern-either:
+      - pattern: csv.writer(...)
+      - pattern: csv.DictWriter(...)
+
+  - id: frame-export-without-safe-export
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A data frame is exported without `safe_export.safe_frame`. Text that starts with `=`, `+`, `-` or `@`
+      runs as a formula on the PC of whoever opens the file. Export `safe_frame(frame)` instead.
+    metadata: {cwe: "CWE-1236"}
+    patterns:
+      - pattern-either:
+          - pattern: $DF.to_csv(...)
+          - pattern: $DF.to_excel(...)
+          - pattern: $DF.write_csv(...)
+          - pattern: $DF.write_excel(...)
+      - pattern-not: safe_frame(...).$TO(...)
+      - pattern-not: $M.safe_frame(...).$TO(...)
+      - pattern-not-inside: |
+          $DF = safe_frame(...)
+          ...
+      - pattern-not-inside: |
+          $DF = $M.safe_frame(...)
+          ...
+
+  - id: worksheet-write-without-safe-export
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A value is written to a worksheet cell without `safe_export`. Text that starts with `=` is stored as a
+      formula and runs on the PC of whoever opens the file. Write `safe_cell(value)`, or append
+      `safe_row(row)`.
+    metadata: {cwe: "CWE-1236"}
+    patterns:
+      # A worksheet: taken from a workbook in the same scope, typed as one, or named as one.
+      - pattern-either:
+          - patterns:
+              - pattern-either: &worksheet-writes
+                  - pattern: $WS.append($V)
+                  - pattern: $WS.cell(..., value=$V, ...)
+                  - pattern: $WS.cell($ROW, $COL, $V)
+                  - pattern: $WS.write($ROW, $COL, $V, ...)
+                  - pattern: $WS.write_row($ROW, $COL, $V, ...)
+                  - pattern: $WS.write_column($ROW, $COL, $V, ...)
+                  - pattern: $WS[$CELL] = $V
+                  - pattern: $WS.cell(...).value = $V
+                  - pattern: $WS[$CELL].value = $V
+              - pattern-either:
+                  - pattern-inside: |
+                      $WS = $BOOK.active
+                      ...
+                  - pattern-inside: |
+                      $WS = $BOOK.create_sheet(...)
+                      ...
+                  - pattern-inside: |
+                      $WS = $BOOK.add_worksheet(...)
+                      ...
+                  - pattern-inside: |
+                      $WS = openpyxl.load_workbook(...)[...]
+                      ...
+                  - pattern-inside: |
+                      $BOOK = openpyxl.load_workbook(...)
+                      ...
+                      $WS = $BOOK[...]
+                      ...
+                  - patterns:
+                      - pattern-inside: |
+                          def $F(..., $WS: $T, ...):
+                            ...
+                      - metavariable-regex: {metavariable: $T, regex: '^(\w+\.)*(Write)?(Only)?Worksheet$'}
+          - patterns:
+              - pattern-either: *worksheet-writes
+              - metavariable-regex: {metavariable: $WS, regex: '(?i)^(.*[._])?(ws|sheet|worksheet)\d*$'}
+      - metavariable-pattern:
+          metavariable: $V
+          patterns:
+            # A literal is the code's own text, a formula it means to write included.
+            - pattern-not: |
+                "..."
+            - pattern-not-regex: ^(-?[\d._]+|True|False|None)$
+            - pattern-not: '["...", ...]'
+            # An empty row, a number, and text whose first character the code wrote and which starts no formula.
+            - pattern-not: '[]'
+            - pattern-not: int(...)
+            - pattern-not: len(...)
+            - pattern-not-regex: ^f("\w[^"]*"|'\w[^']*')$
+            - pattern-not: safe_cell(...)
+            - pattern-not: $M.safe_cell(...)
+            - pattern-not: safe_row(...)
+            - pattern-not: $M.safe_row(...)

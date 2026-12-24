@@ -1,0 +1,264 @@
+# Semgrep rules of the `rendering` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: streamlit-unsafe-html
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Streamlit renders this value as raw HTML (`unsafe_allow_html=True`), so text that
+      reaches it can inject script. Escape it with `html.escape`, or pass a literal.
+    metadata: {cwe: "CWE-79"}
+    patterns:
+      - pattern-either:
+          - pattern: $ST.markdown($X, ..., unsafe_allow_html=True, ...)
+          - pattern: $ST.write($X, ..., unsafe_allow_html=True, ...)
+          - pattern: $ST.caption($X, ..., unsafe_allow_html=True, ...)
+      - pattern-not: $ST.$F("...", ...)
+      - pattern-not: $ST.$F(html.escape(...), ...)
+
+  - id: public-listener-headers
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This header layer sets a frame policy but not the rest of the set. Send `X-Content-Type-Options:
+      nosniff` and a `Referrer-Policy` from the same layer, so every listener answers with all three.
+    metadata: {cwe: "CWE-693"}
+    patterns:
+      - pattern-either:
+          - pattern: |
+              "=~/(?i)^x-frame-options$|frame-ancestors/"
+          - pattern: |
+              b"=~/(?i)^x-frame-options$|frame-ancestors/"
+      # The file that names the frame policy names the other two headers as well.
+      - pattern-not-regex: (?si)\A(?=.*x-content-type-options)(?=.*referrer-policy).*\z
+
+  - id: html-sink-escaped
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      A value is put into HTML (`innerHTML`, `outerHTML`, `insertAdjacentHTML`) without escaping, so text
+      that reaches it can inject script. Wrap it in `esc(...)`, or set `textContent` instead.
+    metadata: {cwe: "CWE-79"}
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = `...${$X}...`
+          - pattern: $EL.outerHTML = `...${$X}...`
+          - pattern: $EL.innerHTML += `...${$X}...`
+          - pattern: $EL.insertAdjacentHTML($P, `...${$X}...`)
+          - pattern: $EL.innerHTML = $A + $X
+          - pattern: $EL.innerHTML = $X + $A
+      # A value read straight from a variable or a property: a call (`esc(...)`, `icon(...)`, a builder), a
+      # ternary of literals or a `.map(...).join(...)` is code that made its own markup, and is left alone.
+      - metavariable-regex:
+          metavariable: $X
+          regex: ^[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|\[[\w$.'"]*\])*$
+
+  - id: security-headers
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This module builds a web app and adds no security-header layer, so its pages can be framed by another
+      site and sniffed. Add one that sets `X-Frame-Options` (or CSP `frame-ancestors`), `X-Content-Type-Options:
+      nosniff` and a `Referrer-Policy`.
+    metadata: {cwe: "CWE-1021"}
+    patterns:
+      - pattern-either:
+          - pattern: $APP = FastAPI(...)
+          - pattern: $APP = Starlette(...)
+      # A header layer named after the app is built: an X-Frame-Options or frame-ancestors header, or a
+      # middleware or wrapper whose name says security headers.
+      - pattern-not-regex: (?si)\w+\s*=\s*(FastAPI|Starlette)\(.*(x-frame-options|frame-ancestors|security_?headers)
+
+  - id: html-built-from-unescaped-value
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An HTML page, `Markup` or HTML mail is built from a value that is not escaped, so text in it can inject
+      script or a false link. Wrap the value in `safe_markup.escape_html(...)`, or fill a Jinja template.
+    metadata: {cwe: "CWE-79"}
+    mode: taint
+    options:
+      # A call given a value answers with text of its own; so does a comparison.
+      taint_assume_safe_functions: true
+      taint_assume_safe_comparisons: true
+      taint_assume_safe_booleans: true
+    pattern-sources:
+      # A name, an attribute or an entry put into text. A call is code that escaped the value or made markup.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          f"...{$X}..."
+                      - pattern: $L + $X
+                      - pattern: $X + $L
+                      - pattern: |
+                          "..." % $X
+                      - pattern: |
+                          "..." % (..., $X, ...)
+                      - pattern: markupsafe.Markup($X)
+                  - focus-metavariable: $X
+              - pattern: |
+                  "...".format(..., $X, ...)
+              - pattern: |
+                  "...".format(..., $KEY=$X, ...)
+              - pattern: |
+                  "...".join(f"...{$X}..." for $V in $LIST)
+          - metavariable-regex:
+              metavariable: $X
+              # Not an UPPER_CASE constant, nor a name that says it holds markup.
+              regex: ^(?!(.*\.)?_?[A-Z][A-Z0-9_]*$)(?!(?i)([\w.]*[._])?(\w*html|markup|svg|css|styles?)$)[A-Za-z_][\w.]*(\[.*\])*$
+          # Set in the function to a literal, to text whose own values are read here, or by a call.
+          - pattern-not-inside: |
+              $X = "..."
+              ...
+          - pattern-not-inside: |
+              $X = f"..."
+              ...
+          - pattern-not-inside: |
+              $X = $BUILD(...)
+              ...
+    pattern-sanitizers:
+      # `Markup("...") % value` escapes the value.
+      - pattern: markupsafe.Markup("...") % $V
+    pattern-propagators:
+      - {pattern: $LIST.append($A), from: $A, to: $LIST}
+      - {pattern: '$TEXT = "...".join($LIST)', from: $LIST, to: $TEXT}
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $PAGE($BODY, ...)
+              - pattern: $PAGE(..., content=$BODY, ...)
+              - pattern: $PAGE("...".join($BODY), ...)
+          - metavariable-regex: {metavariable: $PAGE, regex: '^(\w+\.)*HTMLResponse$'}
+          - focus-metavariable: $BODY
+      - patterns:
+          - pattern-either:
+              - pattern: $RESP($BODY, ..., media_type=$TYPE, ...)
+              - pattern: $RESP(..., content=$BODY, ..., media_type=$TYPE, ...)
+          - metavariable-regex: {metavariable: $RESP, regex: '^(\w+\.)*\w*Response$'}
+          - metavariable-regex: {metavariable: $TYPE, regex: '(?i)^.?text/html'}
+          - focus-metavariable: $BODY
+      - patterns:
+          - pattern: $MARK($BODY)
+          - metavariable-regex: {metavariable: $MARK, regex: '^(\w+\.)*Markup$'}
+          - focus-metavariable: $BODY
+      # A mail body.
+      - patterns:
+          - pattern-either:
+              - pattern: $MIME($BODY, "html", ...)
+              - pattern: $MIME($BODY, _subtype="html", ...)
+          - metavariable-regex: {metavariable: $MIME, regex: '^(\w+\.)*MIMEText$'}
+          - focus-metavariable: $BODY
+      - patterns:
+          - pattern-either:
+              - pattern: $MAIL.set_content($BODY, ..., subtype="html", ...)
+              - pattern: $MAIL.add_alternative($BODY, ..., subtype="html", ...)
+          - focus-metavariable: $BODY
+
+  - id: html-link-without-scheme-check
+    languages: [regex]
+    severity: WARNING
+    message: >-
+      A link target in markup is a value from data, and nothing checks its scheme: `javascript:...` passes any
+      HTML escaping and runs on a tap. Use `safe_markup.safe_url(url)`, or `esc(safeUrl(url))` in a page script.
+    metadata: {cwe: "CWE-79"}
+    paths:
+      include: ["*.py", "*.js", "*.mjs", "*.ts"]
+    pattern-either:
+      # href="{url}", href="{html.escape(item.url)}", href="${esc(item.url)}"
+      - pattern-regex: <a\s(?:[^>]|=>){0,400}?\bhref=\\?["']?\$?\{\s*(?:(?:\w+\.)*(?:esc|escape|escape_html|escapeHtml|escapeHTML|encodeURI)\(\s*)?(?![A-Z_][A-Z0-9_]*[\s)}])[A-Za-z_$][\w$.?]*(?:\[[^\]{}]*\])*\s*\)?\s*\}
+      # 'href="' + url + '"'
+      - pattern-regex: <a\s(?:[^>]|=>){0,400}?\bhref=\\?["']?["'`]\s*\+\s*(?:(?:\w+\.)*(?:esc|escape|escape_html|escapeHtml|escapeHTML|encodeURI)\(\s*)?(?![A-Z_][A-Z0-9_]*[\s)+])[A-Za-z_$][\w$.?]*(?:\[[^\]{}]*\])*\s*\)?\s*\+
+
+  - id: dom-link-without-scheme-check
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      A link target is set from a value, and nothing checks its scheme: `javascript:...` runs on a tap. Set
+      `safeUrl(url)` from the vendored `safe-link.js`.
+    metadata: {cwe: "CWE-79"}
+    patterns:
+      - pattern-either:
+          - pattern: $EL.href = $X
+          - pattern: $EL.setAttribute("href", $X)
+      # A name or a property. A call (`safeUrl(...)`, a builder), a literal or a template is left alone.
+      - metavariable-regex:
+          metavariable: $X
+          regex: ^(?![A-Z_][A-Z0-9_]*$)[A-Za-z_$][\w$]*(\??\.[A-Za-z_$][\w$]*|\[[\w$.'"]*\])*$
+      # The page's own address, or an address made here.
+      - metavariable-regex:
+          metavariable: $X
+          regex: ^(?!((window|document)\.)?location\.|.*\.(href|src|currentSrc|objectUrl|objectURL)$)
+      # A stylesheet, not something a person taps.
+      - pattern-not-inside: |
+          $EL = document.createElement("link");
+          ...
+      - pattern-not-inside: |
+          $X = safeUrl(...);
+          ...
+      - pattern-not-inside: |
+          $X = URL.createObjectURL(...);
+          ...
+      - pattern-not-inside: |
+          $X = "...";
+          ...
+      # An address that starts with a literal; one line per number of parts.
+      - pattern-not-inside: |
+          $X = "..." + $REST;
+          ...
+      - pattern-not-inside: |
+          $X = "..." + $P1 + $P2;
+          ...
+      - pattern-not-inside: |
+          $X = "..." + $P1 + $P2 + $P3;
+          ...
+      - pattern-not-inside: |
+          $X = "..." + $P1 + $P2 + $P3 + $P4;
+          ...
+      - pattern-not-inside: |
+          $X = "..." + $P1 + $P2 + $P3 + $P4 + $P5;
+          ...
+      - pattern-not-inside: |
+          $X = "..." + $P1 + $P2 + $P3 + $P4 + $P5 + $P6;
+          ...
+      - pattern-not-inside: |
+          $X = `...`;
+          ...
+
+  - id: blank-target-without-rel
+    languages: [regex]
+    severity: WARNING
+    message: >-
+      A link opens a new tab with neither `noopener` nor `noreferrer` in its `rel`, so an older browser lets the
+      page it opens steer this one. Add `rel="noopener noreferrer"`, or use `safe_markup.external_link`.
+    metadata: {cwe: "CWE-1022"}
+    paths:
+      include: ["*.py", "*.js", "*.mjs", "*.ts", "*.html", "*.jinja", "*.j2"]
+    # Either word cuts the opened page off from this one; `noreferrer` only hides the address too. A `>` of an arrow function does not close the tag.
+    pattern-regex: <(?:a|area|form)\s(?=(?:[^>]|=>)*\btarget=\\?["']?_blank\b)(?!(?:[^>]|=>)*\brel=\\?["']?[^"'>]*\bno(?:opener|referrer)\b)
+
+  - id: dom-blank-target-without-rel
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      A link is made to open a new tab and its `rel` is not set beside it. Add `el.rel = 'noopener noreferrer'`.
+    metadata: {cwe: "CWE-1022"}
+    patterns:
+      - pattern-either:
+          - pattern: $EL.target = "_blank"
+          - pattern: $EL.setAttribute("target", "_blank")
+      - pattern-not-inside: |
+          $EL.rel = "=~/\bno(opener|referrer)\b/"
+          ...
+      - pattern-not-inside: |
+          $EL.target = "_blank"
+          ...
+          $EL.rel = "=~/\bno(opener|referrer)\b/"
+      - pattern-not-inside: |
+          $EL.setAttribute("rel", "=~/\bno(opener|referrer)\b/")
+          ...
+      - pattern-not-inside: |
+          $EL.setAttribute("target", "_blank")
+          ...
+          $EL.setAttribute("rel", "=~/\bno(opener|referrer)\b/")

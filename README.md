@@ -48,7 +48,7 @@ mcp-personal-onedrive/
 │   ├── graph_client.py    # Microsoft Graph REST wrapper
 │   └── config.py          # .env loader
 ├── scripts/               # vendored security ratchet + gate runner
-├── tests/                 # unit tests; tests/security holds the header test and vendored contract checks
+├── tests/                 # unit tests; tests/api/security holds the header test and vendored contract checks
 ├── run_stdio.bat
 ├── run_http.bat
 ├── run_self_test.bat

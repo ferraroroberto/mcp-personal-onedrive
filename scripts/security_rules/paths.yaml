@@ -1,0 +1,163 @@
+# Semgrep rules of the `paths` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: path-route-local-only
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A route opens, lists or creates a file or folder named by the request. Any caller the app admits can
+      then probe or write the PC's disk, or make it fetch a network share. Call `require_local` first, so
+      only this PC can name a path.
+    metadata: {cwe: "CWE-73"}
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              @$R.$M(...)
+              def $H(..., $B, ...):
+                ...
+          - pattern-inside: |
+              @$R.$M(...)
+              async def $H(..., $B, ...):
+                ...
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(get|post|put|patch|delete|api_route)$
+      - pattern: $SINK(<... $B ...>, ...)
+      - metavariable-regex:
+          metavariable: $SINK
+          # `shutil.rmtree` is `recursive-delete-of-request-path`; `copyfileobj` takes open files, not a path.
+          regex: ^(Path|pathlib\.Path|open|io\.open|os\.startfile|os\.listdir|os\.scandir|shutil\.(?!(rmtree|copyfileobj)$)\w+)$
+      # The name is kept inside a folder, or only its last part or its extension is used.
+      - pattern-not: $SINK(<... path_inside(...) ...>, ...)
+      - pattern-not: $SINK(<... $S.path_inside(...) ...>, ...)
+      - pattern-not-inside: pathlib.Path(...).name
+      - pattern-not-inside: pathlib.Path(...).suffix
+      # `require_local` in the decorator's dependencies or earlier in the handler.
+      - pattern-not-regex: (?s)\brequire_local\b[^@]*
+
+  - id: archive-extracted-without-helper
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An archive is unpacked without `safe_paths.extract_archive`. A member can carry `../`, an absolute
+      path or a link that writes outside the folder, and nothing caps the unpacked size.
+    metadata: {cwe: "CWE-22"}
+    patterns:
+      - pattern-either:
+          - pattern: $A.extractall(...)
+          - pattern: shutil.unpack_archive(...)
+      # pandas' text method of the same name.
+      - pattern-not: $S.str.extractall(...)
+
+  - id: uploaded-filename-as-path
+    languages: [python]
+    severity: WARNING
+    message: >-
+      The file name a client sent is used as a path, so `../` or an absolute name in it picks the place on
+      disk. Pass it through `safe_paths.path_inside(root, name)`, or store the file under a name the app
+      makes.
+    metadata: {cwe: "CWE-22"}
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $F.filename
+          - metavariable-regex:
+              metavariable: $F
+              regex: (?i)^(.*[._])?(upload\w*|files?|attachments?|attached|media|images?|photos?|audio|document)(\[.*\])?$
+      - patterns:
+          - pattern-inside: |
+              def $H(..., $F: UploadFile, ...):
+                ...
+          - pattern: $F.filename
+      - patterns:
+          - pattern-inside: |
+              async def $H(..., $F: UploadFile, ...):
+                ...
+          - pattern: $F.filename
+      - pattern: $PART.get_filename()
+      - patterns:
+          - pattern-inside: |
+              $F = $ST.file_uploader(...)
+              ...
+          - pattern: $F.name
+    pattern-sanitizers:
+      - pattern: path_inside(...)
+      - pattern: $M.path_inside(...)
+      - pattern: secure_filename(...)
+      - pattern: os.path.basename(...)
+      # Only the last part, or only the extension, of the name is kept.
+      - patterns:
+          - pattern: pathlib.$PATH(...).$PART
+          - metavariable-regex: {metavariable: $PATH, regex: ^(Pure)?(Windows|Posix)?Path$}
+          - metavariable-regex: {metavariable: $PART, regex: ^(name|stem|suffix|suffixes)$}
+      - pattern: os.path.splitext(...)[1]
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: pathlib.Path(..., $X, ...)
+              - pattern: open($X, ...)
+              - pattern: io.open($X, ...)
+              - pattern: os.path.join($BASE, ..., $X, ...)
+              - pattern: $BASE / $X
+              - pattern: $BASE.joinpath(..., $X, ...)
+              - pattern: $UP.save($X, ...)
+          - focus-metavariable: $X
+
+  - id: recursive-delete-of-request-path
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A folder a request named is deleted with everything in it, so a caller picks what the PC loses. Delete
+      `safe_paths.path_inside(root, name)`, which refuses the root itself and anything outside it.
+    metadata: {cwe: "CWE-73"}
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: (?i)^(self\.)?_?(request|req|websocket|ws)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query_params|path_params|form|args|values|json|get_json|headers|cookies|body|receive_json|receive_text)$
+      # A handler's own parameters come from the path, the query string or the body.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$R.$M(...)
+                  def $H(..., $P, ...):
+                    ...
+              - pattern-inside: |
+                  @$R.$M(...)
+                  async def $H(..., $P, ...):
+                    ...
+              - pattern-inside: |
+                  @$R.$M(...)
+                  def $H(..., $P: $T, ...):
+                    ...
+              - pattern-inside: |
+                  @$R.$M(...)
+                  async def $H(..., $P: $T, ...):
+                    ...
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(get|post|put|patch|delete|route|api_route|websocket)$
+          - pattern: $P
+    pattern-sanitizers:
+      - pattern: path_inside(...)
+      - pattern: $M.path_inside(...)
+      # An entry of a fixed table: the caller picks a key, the code wrote the path.
+      - patterns:
+          - pattern: $TABLE[...]
+          - metavariable-regex: {metavariable: $TABLE, regex: "^_?[A-Z][A-Z0-9_]*$"}
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: shutil.rmtree($X, ...)
+              - pattern: os.removedirs($X)
+          - pattern-not-inside: |
+              if $X not in $ALLOWED:
+                ...
+                raise ...
+              ...
+          - focus-metavariable: $X

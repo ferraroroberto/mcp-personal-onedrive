@@ -10,6 +10,8 @@ everything after it is the test command: the runtime write ratchet's
 `--snapshot` is taken before it and `--probe` after it, so a file the tests
 leave under a code folder fails the run (the same bracket the scaffold's own
 gate draws). Without `--tests` the probe is reported as OFF, never as clean.
+With `[temp_leak_guard]` on, the test command also runs under the temp leak
+guard, which lists every folder the tests leave in a private temp root.
 
 With `--files`, only the enabled per-file stages (static's ruff part, comment,
 structure, conventions, glossary) run, in this process, on the named files: a
@@ -31,7 +33,7 @@ Exit codes (a state is never folded into a pass):
 unusable) or 3 (`unknown`: a stage could not answer for a file).
 
 Copied into adopters by scripts/adopt_ratchets.py; stdlib-only, Python 3.11+.
-Procedure: docs/adopting-ratchets.md in project-scaffolding.
+Procedure: docs/ratchets/general/adopting-ratchets.md in project-scaffolding.
 """
 
 from __future__ import annotations
@@ -52,7 +54,11 @@ from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
 
-REPO_ROOT = next((p for p in Path(__file__).resolve().parents if (p / ".fleet.toml").is_file()), Path(__file__).resolve().parent.parent)
+_HERE = Path(__file__).resolve()
+#: Run from the installed package the repo is the working folder (or above it), not where the package sits.
+INSTALLED = "site-packages" in _HERE.parts
+_SEARCH = (Path.cwd().resolve(), *Path.cwd().resolve().parents) if INSTALLED else tuple(_HERE.parents)
+REPO_ROOT = next((p for p in _SEARCH if (p / ".fleet.toml").is_file()), _SEARCH[0] if INSTALLED else _HERE.parent.parent)
 #: Where a repo keeps the ratchet scripts: flat in `scripts/`, or in `scripts/ratchets/` where the scaffold files them.
 SCRIPT_FOLDERS = ("scripts", "scripts/ratchets")
 #: Gate stage order: the cheap whole-tree checks first, the runtime write ratchet last.
@@ -97,8 +103,13 @@ def run_step(label: str, cmd: list[str], root: Path, timeout: float) -> int:
     return code
 
 
+def script_folders(root: Path) -> list[Path]:
+    """Where the stage scripts are: the installed package's own folder, else the repo's script folders."""
+    return [_HERE.parent] if INSTALLED else [root / folder for folder in SCRIPT_FOLDERS]
+
+
 def stage(root: Path, name: str, *extra: str) -> int:
-    candidates = [root / folder / f"{name}_ratchet.py" for folder in SCRIPT_FOLDERS]
+    candidates = [folder / f"{name}_ratchet.py" for folder in script_folders(root)]
     script = next((c for c in candidates if c.is_file()), candidates[0])
     label = f"{name.replace('_', ' ')} ratchet" + (f" {extra[0]}" if extra else "")
     if not script.is_file():
@@ -106,6 +117,21 @@ def stage(root: Path, name: str, *extra: str) -> int:
         print(f"[NOT CONFIRMED] {label}")
         return EXIT_NOT_CONFIRMED
     return run_step(label, [sys.executable, str(script), *extra], root, STAGE_TIMEOUT_S)
+
+
+def guarded_tests(root: Path, tests: list[str]) -> list[str] | None:
+    """`tests` behind the temp leak guard when `[temp_leak_guard]` is on; None when it is on and its script is missing."""
+    try:
+        table = tomllib.loads((root / ".fleet.toml").read_text(encoding="utf-8")).get("temp_leak_guard")
+    except (OSError, tomllib.TOMLDecodeError):
+        return tests  # `enabled_stages` has already reported an unusable file
+    if not (isinstance(table, dict) and table.get("enabled") is True):
+        return tests
+    script = next((f / "temp_leak_guard.py" for f in script_folders(root) if (f / "temp_leak_guard.py").is_file()), None)
+    if script is None:
+        print("\n>> tests\ntests: scripts/temp_leak_guard.py is missing though [temp_leak_guard] is enabled")
+        return None
+    return [sys.executable, str(script), "--root", str(root), "--", *tests]
 
 
 def worst(codes: list[int]) -> int:
@@ -127,20 +153,24 @@ def run(root: Path, tests: list[str] | None, tests_timeout: float) -> int:
         return EXIT_CONFIG
     results: list[tuple[str, int]] = [(s, stage(root, s)) for s in stages]
     probe = "runtime_write" in stages
-    if tests:
+    command = guarded_tests(root, tests) if tests else None
+    if not tests:
         if probe:
-            fd, snap = tempfile.mkstemp(prefix="runtime-write-snapshot-", suffix=".json")
-            os.close(fd)
-            try:
-                results.append(("runtime write snapshot", stage(root, "runtime_write", "--snapshot", snap)))
-                results.append(("tests", run_step("tests: " + " ".join(tests), tests, root, tests_timeout)))
-                results.append(("runtime write probe", stage(root, "runtime_write", "--probe", snap)))
-            finally:
-                Path(snap).unlink(missing_ok=True)
-        else:
-            results.append(("tests", run_step("tests: " + " ".join(tests), tests, root, tests_timeout)))
+            print("\n[OFF] runtime write probe -- no --tests command given, so the test run was not checked")
+    elif command is None:
+        print("[NOT CONFIRMED] tests")
+        results.append(("tests", EXIT_NOT_CONFIRMED))
     elif probe:
-        print("\n[OFF] runtime write probe -- no --tests command given, so the test run was not checked")
+        fd, snap = tempfile.mkstemp(prefix="runtime-write-snapshot-", suffix=".json")
+        os.close(fd)
+        try:
+            results.append(("runtime write snapshot", stage(root, "runtime_write", "--snapshot", snap)))
+            results.append(("tests", run_step("tests: " + " ".join(tests), command, root, tests_timeout)))
+            results.append(("runtime write probe", stage(root, "runtime_write", "--probe", snap)))
+        finally:
+            Path(snap).unlink(missing_ok=True)
+    else:
+        results.append(("tests", run_step("tests: " + " ".join(tests), command, root, tests_timeout)))
     print("\nsummary:")
     for name, code in results:
         print(f"  {STATE.get(code, f'exit {code}'):<13} {name}")
@@ -226,30 +256,25 @@ def _structure(root: Path, paths: list[str], mod: ModuleType) -> list[Hit]:
         return []
     baseline = mod.read_baseline(_baseline_file(root, cfg.baseline, mod.DEFAULT_BASELINE))
     hits: list[Hit] = []
-    measured: list[str] = []
     for path in paths:
         raw = _read(root, path)
         if raw is None or not mod.in_scope(path, cfg, vendored) or mod.is_generated(raw):
             continue
-        measured.append(path)
         hits += [Hit(path, _def_line(raw, f.key), f"structure:{f.key.split(':', 1)[0]}", f"{f.detail} -- {f.advice}")
                  for f in mod.measure_file(path, raw, cfg) if f.value > baseline.get(f.key, 0)]
-    return hits + _structure_dirs(root, measured, cfg, vendored, baseline, mod)
+    return hits + _structure_folders(root, paths, cfg, vendored, baseline, mod)
 
 
-def _structure_dirs(root: Path, measured: list[str], cfg: Any, vendored: tuple[str, ...],
+def _structure_folders(root: Path, paths: list[str], cfg: Any, vendored: tuple[str, ...],
                     baseline: dict[str, int], mod: ModuleType) -> list[Hit]:
-    """The module count of each folder an edited file sits in, so a new module in a full folder fails at once."""
-    folders = {str(PurePosixPath(p).parent): p for p in sorted(measured, reverse=True)}  # folder -> first edited file
-    if not folders:
+    """The switched-on folder rules for each folder above an edited file, so a new file in a full folder fails at once."""
+    above = {str(p): path for path in sorted(paths, reverse=True) for p in PurePosixPath(path).parents}  # -> first edited file
+    if not above or not set(mod.folders.KINDS) - cfg.warned:
         return []
-    members = []
-    for path in sorted(set(mod.tracked_files(root)) | set(measured)):
-        if str(PurePosixPath(path).parent) in folders and mod.in_scope(path, cfg, vendored):
-            raw = _read(root, path)
-            members += [path] if raw is not None and not mod.is_generated(raw) else []
-    return [Hit(folders[f.key.removeprefix("dir:")], 1, "structure:dir", f"{f.detail} -- {f.advice}")
-            for f in mod.dir_findings(members, cfg.max_dir_modules) if f.value > baseline.get(f.key, 0)]
+    found = mod.folder_findings(root, sorted(set(mod.tracked_files(root)) | set(paths)), cfg, vendored)
+    return [Hit(above[folder], 1, f"structure:{rule}", f"{f.detail} -- {f.advice}")
+            for (rule, folder), f in ((key.split(":", 1), f) for key, f in found.items())
+            if folder in above and rule not in cfg.warned and f.value > baseline.get(f.key, 0)]
 
 
 def _comment(root: Path, paths: list[str], mod: ModuleType) -> list[Hit]:

@@ -1,0 +1,84 @@
+"""Security contract: this app's redirect, replay, ticket, prompt, approval and body limit behaviour.
+
+Copied from project-scaffolding by adopt_ratchets.py (--ratchets security). It is a template, not a
+test: rename it to test_security_contract.py, fill each FILL: line with this app's own code path,
+and delete a test only for a control the app does not have (no outbound fetch of a URL it was
+given, no webhook, no WebSocket, no model, no route that takes a body), leaving in its place a comment the security ratchet reads:
+security-contract-exempt: <redirect|replay|ticket|prompt|approval|body>: <reason>. Contract:
+docs/ratchets/safety/security-ratchet.md ("Contract tests"); the checks: tests/api/security/_security_contract.py.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+
+from tests.api.security._security_contract import (
+    assert_action_waits_for_approval,
+    assert_oversized_body_refused,
+    assert_redirect_to_metadata_refused,
+    assert_replayed_delivery_refused,
+    assert_ticket_single_use,
+    assert_untrusted_content_kept_apart,
+)
+
+
+def test_a_redirect_to_the_metadata_address_is_refused() -> None:
+    from src.safe_outbound import OutboundRefused, fetch  # FILL: or the app's own refusal error
+
+    # FILL: call the app's own outbound path (its link check, its webhook test send...) with
+    # loopback allowed for the test's first hop.
+    assert_redirect_to_metadata_refused(lambda url: fetch(url, allow_loopback=True), refused=OutboundRefused)
+
+
+def test_a_replayed_webhook_delivery_is_refused() -> None:
+    # FILL: build one validly signed delivery with a fixed delivery id and a fresh signed timestamp,
+    # and post it to the app's webhook route (a TestClient), returning True when the app acted on it.
+    def deliver() -> bool:
+        raise NotImplementedError("FILL: post the same signed delivery to the webhook route")
+
+    assert_replayed_delivery_refused(deliver)
+
+
+def test_a_socket_ticket_opens_one_connection() -> None:
+    # FILL: mint a ticket through the app's ticket route, and open its WebSocket with it (a TestClient
+    # websocket_connect), returning True when the socket was accepted.
+    def mint() -> str:
+        raise NotImplementedError("FILL: mint a ticket the way the page does")
+
+    def redeem(ticket: str) -> bool:
+        raise NotImplementedError("FILL: open the socket with the ticket")
+
+    assert_ticket_single_use(mint, redeem)
+
+
+def test_untrusted_content_stays_out_of_the_instructions() -> None:
+    # FILL: build the request the app sends its model around a document, a mail or a page with this text, and
+    # return (the system prompt and tool descriptions, the part that carries the text). Send nothing.
+    def build(content: str) -> tuple[str, str]:
+        raise NotImplementedError("FILL: build the app's own model request")
+
+    assert_untrusted_content_kept_apart(build)
+
+
+def test_a_model_driven_action_waits_for_approval() -> None:
+    # FILL: stub the model so its reply asks for an action that changes something, let the app handle that
+    # reply, approve it the way a person does, and count how often the action really ran (a stub counts).
+    def propose() -> None:
+        raise NotImplementedError("FILL: handle a model reply that asks for the action")
+
+    def approve() -> None:
+        raise NotImplementedError("FILL: approve that one request")
+
+    def runs() -> int:
+        raise NotImplementedError("FILL: how often the action ran")
+
+    assert_action_waits_for_approval(propose, approve, runs)
+
+
+def test_an_oversized_body_is_refused() -> None:
+    # FILL: post the content to a route that takes a body (a TestClient, `content=content`), signed in the way
+    # a caller is, and return the status; pass the app's own limit in bytes.
+    def post(content: bytes | Iterator[bytes]) -> int:
+        raise NotImplementedError("FILL: post the content to the app")
+
+    assert_oversized_body_refused(post, limit=1_000_000)  # FILL: the app's own limit

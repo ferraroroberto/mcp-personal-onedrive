@@ -1,0 +1,147 @@
+# Semgrep rules of the `config` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: config-model-accepts-unknown-keys
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A settings model takes a key it does not know: a misspelled security setting is then dropped without
+      a word and the default stays. Set `extra="forbid"` on the model.
+    metadata: {cwe: "CWE-20"}
+    patterns:
+      - pattern-either:
+          # `BaseModel` ignores unknown keys unless told otherwise.
+          - patterns:
+              - pattern: |
+                  class $C(pydantic.BaseModel, ...):
+                    ...
+              - pattern-not: |
+                  class $C(..., extra="forbid", ...):
+                    ...
+              - pattern-not: |
+                  class $C(...):
+                    ...
+                    model_config = $D(..., extra="forbid", ...)
+                    ...
+              - pattern-not: |
+                  class $C(...):
+                    ...
+                    model_config = {..., "extra": "forbid", ...}
+                    ...
+              - pattern-not: |
+                  class $C(...):
+                    ...
+                    class Config:
+                      ...
+                      extra = "forbid"
+                      ...
+                    ...
+              - pattern-not: |
+                  class $C(...):
+                    ...
+                    class Config:
+                      ...
+                      extra = $E.forbid
+                      ...
+                    ...
+          # `BaseSettings` refuses them by default, so only switching that off counts.
+          - patterns:
+              - pattern: |
+                  class $C(pydantic_settings.BaseSettings, ...):
+                    ...
+              - pattern-either:
+                  - pattern: |
+                      class $C(..., extra=$V, ...):
+                        ...
+                  - pattern: |
+                      class $C(...):
+                        ...
+                        model_config = $D(..., extra=$V, ...)
+                        ...
+                  - pattern: |
+                      class $C(...):
+                        ...
+                        model_config = {..., "extra": $V, ...}
+                        ...
+              - metavariable-regex:
+                  metavariable: $V
+                  regex: ^["'](allow|ignore)["']$
+      - metavariable-regex:
+          metavariable: $C
+          regex: ^\w*(Config|Configuration|Settings)$
+      - focus-metavariable: $C
+
+  - id: getattr-dispatch-from-input
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A name from a request, a parsed message or the command line picks the method to call through
+      `getattr`, so the caller can reach any method of the object. Look the name up in a fixed table, or
+      refuse one that is not in it first.
+    metadata: {cwe: "CWE-470"}
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: $REQ.$PART
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: (?i)^(self\.)?_?(request|req|websocket|ws)$
+          - metavariable-regex:
+              metavariable: $PART
+              regex: ^(query_params|path_params|form|args|values|json|get_json|headers|cookies|body|receive_json|receive_text)$
+      # A handler's own parameters come from the path, the query string or the body.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  @$R.$M(...)
+                  def $H(..., $P, ...):
+                    ...
+              - pattern-inside: |
+                  @$R.$M(...)
+                  async def $H(..., $P, ...):
+                    ...
+              - pattern-inside: |
+                  @$R.$M(...)
+                  def $H(..., $P: $T, ...):
+                    ...
+              - pattern-inside: |
+                  @$R.$M(...)
+                  async def $H(..., $P: $T, ...):
+                    ...
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(get|post|put|patch|delete|route|api_route|websocket)$
+          - pattern: $P
+      - pattern: json.loads(...)
+      - pattern: sys.argv
+      - pattern: input(...)
+      - pattern: $PARSER.parse_args(...)
+      - pattern: $PARSER.parse_known_args(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: getattr($OBJ, $NAME, ...)(...)
+              - patterns:
+                  - pattern-inside: |
+                      $CALL = getattr($OBJ, $NAME, ...)
+                      ...
+                      $CALL(...)
+                  - pattern: getattr($OBJ, $NAME, ...)
+          - pattern-not-inside: |
+              if $NAME not in $ALLOWED:
+                ...
+                raise ...
+              ...
+          - pattern-not-inside: |
+              if $NAME not in $ALLOWED:
+                ...
+                return ...
+              ...
+          - pattern-not-inside: |
+              if $NAME in $ALLOWED:
+                ...
+          # A fixed prefix keeps the caller to the methods written for it (`f"handle_{name}"`).
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: ^(?!f["'][A-Za-z]\w*\{)
+          - focus-metavariable: $NAME
