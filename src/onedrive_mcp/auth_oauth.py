@@ -33,9 +33,12 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 import jwt
+from starlette.datastructures import FormData
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
+
+from .safe_body import limited_body, limited_json
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,16 @@ SUBJECT = "owner"  # single-user
 DEFAULT_SCOPE = "mcp"
 LOGIN_RATE_WINDOW = 60.0
 LOGIN_RATE_MAX = 8
+#: A client registration, a sign-in or a token request is a few short fields.
+MAX_FORM_BYTES = 64 * 1024
+
+
+async def _limited_form(request: Request) -> FormData:
+    """The posted form; a 413 above `MAX_FORM_BYTES`, before anything parses it."""
+    # Kept where Starlette's own `body()` keeps it, which is where `form()` reads it from.
+    request._body = await limited_body(request, MAX_FORM_BYTES)
+    # security-exempt: the body was read up to MAX_FORM_BYTES on the line above
+    return await request.form()
 
 
 @dataclass
@@ -260,7 +273,7 @@ class OAuthGateway:
 
     async def _handle_register(self, request: Request) -> JSONResponse:
         try:
-            body = await request.json()
+            body = await limited_json(request, MAX_FORM_BYTES)
         except (json.JSONDecodeError, ValueError):
             return _oauth_error_response("invalid_request", "body must be JSON", 400)
         redirect_uris = body.get("redirect_uris") or []
@@ -312,7 +325,7 @@ class OAuthGateway:
             ))
 
         # POST
-        form = await request.form()
+        form = await _limited_form(request)
         params = {k: form.get(k, "") for k in (
             "client_id", "redirect_uri", "code_challenge", "code_challenge_method",
             "state", "scope", "response_type",
@@ -369,7 +382,7 @@ class OAuthGateway:
         return None
 
     async def _handle_token(self, request: Request) -> Response:
-        form = await request.form()
+        form = await _limited_form(request)
         grant_type = form.get("grant_type", "")
         try:
             if grant_type == "authorization_code":

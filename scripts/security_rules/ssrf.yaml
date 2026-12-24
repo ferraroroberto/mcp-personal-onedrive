@@ -1,0 +1,150 @@
+# Semgrep rules of the `ssrf` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: outbound-http-without-safe-helper
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An HTTP call fetches a URL that is not a constant, so a caller or a stored setting can point it at
+      this PC, the LAN or a cloud metadata address, directly or through a redirect. Fetch it through the
+      vendored `safe_outbound.fetch`, which checks every hop and pins the checked address.
+    metadata: {cwe: "CWE-918"}
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: requests.$M($URL, ...)
+                  - pattern: httpx.$M($URL, ...)
+              - metavariable-regex:
+                  metavariable: $M
+                  regex: ^(get|post|put|patch|delete|head|options)$
+          - pattern: requests.request($METHOD, $URL, ...)
+          - pattern: httpx.request($METHOD, $URL, ...)
+          - pattern: httpx.stream($METHOD, $URL, ...)
+          - pattern: aiohttp.request($METHOD, $URL, ...)
+          - pattern: urllib.request.urlopen($URL, ...)
+          - pattern: urlopen($URL, ...)
+          # The vendored pooled_http wrapper sends whatever URL its caller names.
+          - pattern: pooled_request($METHOD, $URL, ...)
+          - pattern: pooled_http.pooled_request($METHOD, $URL, ...)
+          # A session or client object follows redirects like the module functions, or hands each hop back
+          # to a loop that does: one made in the same scope or a `with` block, or a parameter typed as one.
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern: $S.$M($URL, ...)
+                      - metavariable-regex:
+                          metavariable: $M
+                          regex: ^(get|post|put|patch|delete|head|options)$
+                  - patterns:
+                      - pattern: $S.$M($METHOD, $URL, ...)
+                      - metavariable-regex:
+                          metavariable: $M
+                          regex: ^(request|stream)$
+              - pattern-either:
+                  - pattern-inside: |
+                      $S = requests.Session(...)
+                      ...
+                  - pattern-inside: |
+                      $S = requests.session(...)
+                      ...
+                  - pattern-inside: |
+                      $S = httpx.Client(...)
+                      ...
+                  - pattern-inside: |
+                      $S = httpx.AsyncClient(...)
+                      ...
+                  - pattern-inside: |
+                      $S = aiohttp.ClientSession(...)
+                      ...
+                  - pattern-inside: |
+                      with requests.Session(...) as $S:
+                        ...
+                  - pattern-inside: |
+                      with httpx.Client(...) as $S:
+                        ...
+                  - pattern-inside: |
+                      async with httpx.AsyncClient(...) as $S:
+                        ...
+                  - pattern-inside: |
+                      async with aiohttp.ClientSession(...) as $S:
+                        ...
+                  - pattern-inside: |
+                      def $F(..., $S: requests.Session, ...):
+                        ...
+                  - pattern-inside: |
+                      def $F(..., $S: requests.Session = $D, ...):
+                        ...
+                  - pattern-inside: |
+                      def $F(..., $S: httpx.Client, ...):
+                        ...
+                  - pattern-inside: |
+                      async def $F(..., $S: httpx.AsyncClient, ...):
+                        ...
+                  - pattern-inside: |
+                      async def $F(..., $S: aiohttp.ClientSession, ...):
+                        ...
+          # A receiver whose name says it is an HTTP session, such as `self._session` built in `__init__`.
+          - patterns:
+              - pattern-either:
+                  - patterns:
+                      - pattern: $S.$M($URL, ...)
+                      - metavariable-regex:
+                          metavariable: $M
+                          regex: ^(get|post|put|patch|delete|head|options)$
+                  - patterns:
+                      - pattern: $S.$M($METHOD, $URL, ...)
+                      - metavariable-regex:
+                          metavariable: $M
+                          regex: ^(request|stream)$
+              - metavariable-regex:
+                  metavariable: $S
+                  regex: (?i)^(.*\.)?_?(\w+_)?(session|http_?client)$
+      # A string literal or an UPPER_CASE module constant is a fixed destination.
+      - metavariable-pattern:
+          metavariable: $URL
+          patterns:
+            - pattern-not: |
+                "..."
+            - pattern-not-regex: ^[A-Z][A-Z0-9_]*$
+  - id: browser-opens-unchecked-url
+    languages: [python, javascript, typescript]
+    severity: WARNING
+    message: >-
+      An automated browser opens a URL that is not a constant, so a caller, a stored setting or scraped text
+      can point it at this PC, the LAN or a cloud metadata address. Call `safe_outbound.check_url(url)` first
+      in the same function, or keep the scheme and host constant.
+    metadata: {cwe: "CWE-918"}
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: $P.goto($URL, ...)
+              - metavariable-regex:
+                  metavariable: $P
+                  regex: (?i)^(.*\.)?_?(\w*_)?(page|tab|popup|frame)\d*$
+          - patterns:
+              - pattern: $P.get($URL)
+              - metavariable-regex:
+                  metavariable: $P
+                  regex: (?i)^(.*\.)?_?(\w*_)?(web_?driver|driver)$
+      # `check_url` refuses a private address before the browser gets the URL.
+      - pattern-not-inside: |
+          safe_outbound.check_url($URL, ...)
+          ...
+      - pattern-not-inside: |
+          check_url($URL, ...)
+          ...
+      - metavariable-pattern:
+          metavariable: $URL
+          patterns:
+            - pattern-not: |
+                "..."
+            - pattern-not-regex: ^[A-Z][A-Z0-9_]*$
+            # The host is fixed once a slash follows it; only the path varies.
+            - pattern-not-regex: ^f?["'`]https?://[^/{}$"'`]+/
+            - pattern-not-regex: ^f["']\{[A-Z][A-Z0-9_]*\}/
+            - pattern-not-regex: ^`\$\{[A-Z][A-Z0-9_]*\}/
+            # A file on disk, not a network address.
+            - pattern-not-regex: \.as_uri\(\)$
+            # A command-line argument: the person at this PC typed it. `request.args.url` is still reported.
+            - pattern-not-regex: ^(self\._?)?args\.\w+$

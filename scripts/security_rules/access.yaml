@@ -1,0 +1,272 @@
+# Semgrep rules of the `access` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+# A route rule reads a FastAPI/Starlette-style decorator (`@router.post(...)`). A rule that looks for a guard (a
+# step-up, `require_local`, an origin check) accepts it by name, so it reads the same in every app; a guard under
+# another name is a hit to exempt with its reason.
+rules:
+  - id: auth-fail-open
+    languages: [python]
+    severity: ERROR
+    message: >-
+      An authentication or permission check returns True from an exception handler,
+      so an error grants access. Return False, or let the error reach the caller.
+    metadata: {cwe: "CWE-306"}
+    patterns:
+      - pattern-inside: |
+          def $FUNC(...):
+            ...
+      - metavariable-regex:
+          metavariable: $FUNC
+          regex: (?i).*(auth|login|verify|password|passwd|token|allowed|permitted|permission|authori[sz]).*
+      - pattern-either:
+          - pattern: |
+              try:
+                ...
+              except $EXC:
+                ...
+                return True
+          - pattern: |
+              try:
+                ...
+              except:
+                ...
+                return True
+
+  - id: fail-closed-auth-on-wide-bind
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An empty credential lets every request in. On an app that binds beyond loopback, a fresh install is
+      open to the whole network. Admit only this PC while the credential is empty, or mint one at startup.
+    metadata: {cwe: "CWE-306"}
+    patterns:
+      - pattern-either:
+          - pattern: |
+              if not $CRED:
+                ...
+                return True
+          - pattern: |
+              if not $CRED:
+                ...
+                return await $NEXT(...)
+          - pattern: |
+              if $CRED == "":
+                ...
+                return True
+          - pattern: |
+              if $CRED == "":
+                ...
+                return await $NEXT(...)
+      - metavariable-regex:
+          metavariable: $CRED
+          regex: (?i).*(token|password|passwd|secret|api_key|apikey)$
+      # A nested condition (only this PC, only a safe method) is a narrower admit, not an open one.
+      - pattern-not: |
+          if not $CRED:
+            ...
+            if $COND:
+              ...
+            ...
+      - pattern-not: |
+          if $CRED == "":
+            ...
+            if $COND:
+              ...
+            ...
+
+  - id: bearer-tier-exec-route
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A write route stores something that later runs: a command, a script, a scan root or an agent
+      permission mode. A bearer token alone then reaches code execution. Require a step-up (a passkey, or
+      `require_local`) on this route.
+    metadata: {cwe: "CWE-288"}
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              @$R.$M(...)
+              def $H(..., $B, ...):
+                ...
+          - pattern-inside: |
+              @$R.$M(...)
+              async def $H(..., $B, ...):
+                ...
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(post|put|patch)$
+      - pattern-either:
+          - pattern: $B.$F
+          - pattern: $B[$F]
+          - pattern: $B.get($F, ...)
+      - metavariable-regex:
+          metavariable: $F
+          regex: ^["']?(script_body|script_path|script|command|cmd|argv|executable|shell|\w*permission_mode|\w*skip_permissions|\w*scan_root|\w*_roots)["']?$
+      - pattern-not-regex: (?si)\b(\w*(passkey|step_?up|reauth)\w*|require_local)\b[^@]*
+
+  - id: credential-mgmt-step-up
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A route changes a password or mints a token on the caller's bearer alone, so a stolen token can lock
+      the owner out and keep access after the leak is found. Check the current password or a passkey first.
+    metadata: {cwe: "CWE-620"}
+    patterns:
+      - pattern-either:
+          - pattern: |
+              @$R.$M($PATH, ...)
+              def $H(...):
+                ...
+          - pattern: |
+              @$R.$M($PATH, ...)
+              async def $H(...):
+                ...
+      - metavariable-regex:
+          metavariable: $M
+          regex: ^(post|put|patch|delete)$
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: (?i)^["'].*(password|passwd|/tokens?\b|delegate|api[-_]?keys?|credentials?).*["']$
+      # A step-up named in the decorator or the handler: the decorated function up to the next top-level line.
+      - pattern-not-regex: (?si)@[\w.]+\((?=(?:(?!\n(?!(?:async[ \t]+)?def[ \t])\S)[\s\S])*?\b(\w*(passkey|step_?up|reauth)\w*|current_password|old_password|verify_password|require_local)\b)(?:(?!\n(?!(?:async[ \t]+)?def[ \t])\S)[\s\S])*
+
+  - id: hmac-empty-key
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An HMAC is computed with a key that is never checked for being empty. Under an empty key anyone can
+      compute a valid signature. Refuse an empty key (`if not key: return False`) before signing or checking.
+    metadata: {cwe: "CWE-347"}
+    patterns:
+      - pattern-either:
+          - pattern: hmac.new($K, ...)
+          - pattern: hmac.digest($K, ...)
+      - pattern-not: hmac.new("...", ...)
+      - pattern-not: hmac.digest("...", ...)
+      - pattern-not-inside: |
+          if not $K: ...
+          ...
+      - pattern-not-inside: |
+          if not $S: ...
+          ...
+          hmac.$F($S.encode(...), ...)
+      - pattern-not-inside: |
+          if $K: ...
+
+  - id: ws-route-gate
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A WebSocket route accepts the connection before any gate runs. HTTP middleware never sees a
+      WebSocket handshake, so each socket route checks the caller itself: call the app's gate before `accept()`.
+    metadata: {cwe: "CWE-306"}
+    patterns:
+      - pattern-inside: |
+          @$R.websocket(...)
+          async def $H(...):
+            ...
+      - pattern: await $WS.accept(...)
+      # A call whose name says gate, auth, credential, verify or require: earlier in the same function, or
+      # right after `accept()` (so the browser gets the close reason) and before the first send or receive.
+      - pattern-not-regex: (?si)(?<!def )\b\w*(gate|auth|credential|verify|authori[sz]e|require)\w*\s*\((?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*
+      - pattern-not-regex: (?si)await\s+[\w.]+\.accept\([^)]*\)(?:(?!\.(?:send|receive|iter)\w*\(|\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*?(?<!def )\b\w*(gate|auth|credential|verify|authori[sz]e|require)\w*\s*\(
+
+  - id: loopback-csrf
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A request from this PC's address is let in with no origin check. A page from another site open in this
+      PC's browser can then send writes, and open WebSockets, as this PC. Refuse unsafe methods and socket
+      handshakes whose `Origin` or `Sec-Fetch-Site` names another site before admitting by address.
+    metadata: {cwe: "CWE-352"}
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              if $COND:
+                ...
+          - pattern-inside: |
+              if $COND:
+                ...
+              else:
+                ...
+      - metavariable-regex:
+          metavariable: $COND
+          regex: (?i)^(?!not\b).*(loopback|is_local|pc_itself|is_pc|127\.0\.0\.1|client\.host|localhost).*
+      - pattern-either:
+          - pattern: return True
+          - patterns:
+              - pattern-either:
+                  - pattern: return await $NEXT(...)
+                  - pattern: return $NEXT(...)
+              - metavariable-regex:
+                  metavariable: $NEXT
+                  regex: (?i)^(call_next|(self\.)?_?app)$
+      # An address test (`is_loopback`, `is_local`) is a building block: the gate that admits on it is checked.
+      - pattern-not-regex: (?s)def[ \t]+_?is_\w*\((?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*
+      # An origin check earlier in the same function, or in the admitting branch itself.
+      - pattern-not-regex: (?si)(origin|sec-fetch-site|cross_site|cross-site|another_site|same_site)(?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*
+
+  - id: access-by-forwarded-address
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An access decision reads the caller's address from a header the caller writes (`X-Forwarded-For`,
+      `X-Real-IP`...). Decide on the socket's own peer (`request.client.host`), and let the server rewrite
+      it only for a named proxy (`forwarded_allow_ips`).
+    metadata: {cwe: "CWE-348"}
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: $REQ.headers.get($NAME, ...)
+              - pattern: $REQ.headers[$NAME]
+              - pattern: headers.get($NAME, ...)
+              - pattern: headers[$NAME]
+          - metavariable-regex:
+              metavariable: $NAME
+              regex: (?i)^["'](x-forwarded-for|x-real-ip|x-client-ip|x-original-forwarded-for|x-cluster-client-ip|true-client-ip|cf-connecting-ip|forwarded|remote-addr)["']$
+    pattern-sinks:
+      # The address compared with something. A bare `if header:` only asks whether a proxy sits in front.
+      - patterns:
+          - pattern-either:
+              - pattern: $ADDR == $OTHER
+              - pattern: $OTHER == $ADDR
+              - pattern: $ADDR != $OTHER
+              - pattern: $OTHER != $ADDR
+              - pattern: $ADDR in $OTHER
+              - pattern: $ADDR not in $OTHER
+              - pattern: $ADDR.startswith(...)
+          - pattern-not: $A == ""
+          - pattern-not: $A != ""
+          - focus-metavariable: $ADDR
+      - patterns:
+          - pattern-either:
+              - pattern: $ADDR.is_loopback
+              - pattern: $ADDR.is_private
+          - focus-metavariable: $ADDR
+      - patterns:
+          - pattern: $TEST($ADDR, ...)
+          - metavariable-regex:
+              metavariable: $TEST
+              regex: (?i).*(loopback|local|private|trusted|allowed|permitted|is_lan|is_tailnet|is_owner)\w*$
+          - focus-metavariable: $ADDR
+
+  - id: ws-origin-unchecked
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A WebSocket route accepts the connection without looking at its `Origin`. The browser's same-origin
+      rule does not cover sockets, so a page from another site can open this one with the user's cookies.
+      Refuse a handshake whose `Origin` is not this app's, before `accept()`.
+    metadata: {cwe: "CWE-1385"}
+    patterns:
+      - pattern-inside: |
+          @$R.websocket(...)
+          async def $H(...):
+            ...
+      - pattern: await $WS.accept(...)
+      # Code (not a comment) that names the origin: in the decorator or earlier in the same function, or after
+      # `accept()` and before the first send or receive.
+      - pattern-not-regex: (?i)@[\w.]+\.websocket\([^\n#]*(origin(?!al)|same_site|cross_site|another_site|sec-fetch-site)[^\n]*\n(?:(?!\n[ \t]*(?:@|class[ \t]))[\s\S])*
+      - pattern-not-regex: (?im)^(?![ \t]*(?:async[ \t]+)?def[ \t])[^\n#]*(origin(?!al)|same_site|cross_site|another_site|sec-fetch-site)(?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*
+      - pattern-not-regex: (?i)await\s+[\w.]+\.accept\([^)]*\)(?:(?!\.(?:send|receive|iter)\w*\(|\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*?\n[^\n#]*(origin(?!al)|same_site|cross_site|another_site|sec-fetch-site)

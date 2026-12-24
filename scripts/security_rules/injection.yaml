@@ -1,0 +1,155 @@
+# Semgrep rules of the `injection` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: sql-built-from-values
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL text is built from a value with an f-string, `+`, `%` or `.format`, then
+      executed. Bind the value as a parameter (`?` or `%s`) instead; a table or column
+      name goes through a `quote_identifier` helper.
+    metadata: {cwe: "CWE-89"}
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$EXEC(f"...{$X}...", ...)
+          - pattern: $DB.$EXEC("..." + $X, ...)
+          - pattern: $DB.$EXEC("..." % $X, ...)
+          - pattern: $DB.$EXEC("...".format(..., $X, ...), ...)
+      - metavariable-regex:
+          metavariable: $EXEC
+          regex: ^(execute|executemany|executescript|exec_driver_sql)$
+      # A placeholder list or a column list is SQL the code wrote itself, not a value.
+      - pattern-not: $DB.$EXEC(f"...{$S.join(...)}...", ...)
+      - metavariable-regex:
+          metavariable: $X
+          regex: (?i)^(?!.*(placeholder|marks|cols|columns|fields|params_sql)).*$
+      # An identifier cannot be bound as a parameter, so code that builds one says so by quoting it.
+      # This clears that one value only; any other value in the same statement is still reported.
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern-not: quote_identifier(...)
+            - pattern-not: $O.quote_identifier(...)
+            # A number carries no SQL.
+            - pattern-not: int(...)
+            - pattern-not: len(...)
+
+  # `sql-built-from-values` for a statement built first and executed later. Medium: the text is followed through
+  # variables, so the hit is less certain than one written inside the call.
+  - id: sql-variable-built-from-values
+    languages: [python]
+    severity: WARNING
+    message: >-
+      SQL text is built from a value in a variable, then executed. Bind the value as a parameter (`?` or
+      `%s`) instead; a table or column name goes through a `quote_identifier` helper.
+    metadata: {cwe: "CWE-89"}
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern-either:
+              - pattern: f"...{$X}..."
+              - pattern: |
+                  "..." + $X
+              - pattern: |
+                  "..." % $X
+              - pattern: |
+                  "...".format(..., $X, ...)
+          - pattern-not: f"...{$S.join(...)}..."
+          - metavariable-regex:
+              metavariable: $X
+              regex: (?i)^(?!.*(placeholder|marks|cols|columns|fields|params_sql)).*$
+          - metavariable-pattern:
+              metavariable: $X
+              patterns:
+                - pattern-not: |
+                    "..."
+                - pattern-not: quote_identifier(...)
+                - pattern-not: $O.quote_identifier(...)
+                - pattern-not: int(...)
+                - pattern-not: len(...)
+    pattern-sinks:
+      - patterns:
+          - pattern: $DB.$EXEC($SQL, ...)
+          - metavariable-regex:
+              metavariable: $EXEC
+              regex: ^(execute|executemany|executescript|exec_driver_sql)$
+          # Text built inside the call is `sql-built-from-values`.
+          - metavariable-regex:
+              metavariable: $SQL
+              regex: ^(?!_?[A-Z][A-Z0-9_]*$)[A-Za-z_][\w.]*$  # an UPPER_CASE constant is SQL the code wrote itself
+          - focus-metavariable: $SQL
+
+  - id: shell-command-from-data
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A shell runs a command string that is not a constant (`bash -c`, `powershell -Command`, `cmd /c`), so
+      text in it can add a command of its own. Start the program directly with an argument list, or keep the
+      script constant and pass the data as arguments after it.
+    metadata: {cwe: "CWE-78"}
+    patterns:
+      - pattern-either:
+          - pattern: "[..., $SH, ..., $FLAG, $CMD, ...]"
+          - pattern: "(..., $SH, ..., $FLAG, $CMD, ...)"
+          - pattern: asyncio.create_subprocess_exec($SH, ..., $FLAG, $CMD, ...)
+      - metavariable-regex:
+          metavariable: $SH
+          regex: (?i)^(["'](.*[/\\])?(bash|sh|zsh|dash|ksh|cmd|powershell|pwsh)(\.exe)?["']|(\w+[._])*(bash|zsh|pwsh|powershell|shell)(_?(exe|path|bin))?|shutil\.which\(["'](bash|sh|zsh|pwsh|powershell)["']\))$
+      - metavariable-regex:
+          metavariable: $FLAG
+          regex: (?i)^["'](-[a-z]*c|/c|/k|-command|-encodedcommand|-enc)["']$
+      # `cmd /c` is how Windows starts a batch file: a path object is a program to run, not a command string.
+      - pattern-not: '[..., "/c", str(...), ...]'
+      - pattern-not: '[..., "/k", str(...), ...]'
+      - metavariable-pattern:
+          metavariable: $CMD
+          patterns:
+            - pattern-not: |
+                "..."
+            - pattern-not-regex: ^[A-Z][A-Z0-9_]*$
+            - pattern-not: shlex.join(...)
+            - pattern-not: shlex.quote(...)
+            # Every value in the string is quoted for a POSIX shell.
+            - pattern-not-regex: ^f(["'])(?:[^{}]|\{shlex\.quote\([^{}]*\)\})*\1$
+
+  - id: dynamic-import-of-variable
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A module is imported by a name that is not a constant, so whoever sets the name picks the code that
+      runs. Look the name up in a fixed table or tuple first.
+    metadata: {cwe: "CWE-470"}
+    patterns:
+      - pattern-either:
+          - pattern: importlib.import_module($NAME, ...)
+          - pattern: __import__($NAME, ...)
+      - metavariable-pattern:
+          metavariable: $NAME
+          patterns:
+            - pattern-not: |
+                "..."
+            # An UPPER_CASE constant, or an entry of an UPPER_CASE table.
+            - pattern-not-regex: ^[A-Z][A-Z0-9_]*(\[.*\])?$
+            # A module of the code's own package.
+            - pattern-not-regex: ^f["']\{__package__\}\.
+      # The name was checked against a list first, or comes from a fixed one.
+      - pattern-not-inside: |
+          if $NAME not in $ALLOWED:
+            ...
+            raise ...
+          ...
+      - pattern-not-inside: |
+          if $NAME not in $ALLOWED:
+            ...
+            return ...
+          ...
+      - pattern-not-inside: |
+          if $NAME in $ALLOWED:
+            ...
+      - pattern-not-inside: |
+          for $NAME in ("...", ...):
+            ...
+      - pattern-not-inside: |
+          for $NAME in ["...", ...]:
+            ...
+      - pattern-not-regex: (?m)^([ \t]*)for[ \t]+(\w+)[ \t]+in[ \t]+[A-Z][A-Z0-9_]*:[^\n]*(?:\n(?:\1[ \t]+[^\n]*|[ \t]*))*?\b(?:import_module|__import__)\(\2\b[^)\n]*\)

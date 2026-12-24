@@ -1,0 +1,100 @@
+# Semgrep rules of the `supply-chain` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: requirement-without-version
+    languages: [regex]
+    severity: WARNING
+    message: >-
+      A requirement names a package and no version, so each install takes whatever was published last. Pin it
+      (`==`), or give the lowest version that works (`>=`) where the file does that.
+    metadata: {cwe: "CWE-1357"}
+    paths: {include: ["requirements*.txt", "requirements/**/*.txt", "requirements*.in", "requirements/**/*.in"]}
+    pattern-regex: (?m)^[ \t]*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?[ \t]*(?:\[[^\]\r\n]*\])?[ \t]*(?:;[^\r\n]*|#[^\r\n]*)?(?=\r?$)
+
+  - id: requirement-from-repository
+    languages: [regex]
+    severity: WARNING
+    message: >-
+      A requirement is installed from a repository at a branch or a tag, which its owner can move to other
+      code. Install a published version, or name the full commit hash (`@<40 hex characters>`).
+    metadata: {cwe: "CWE-829"}
+    paths: {include: ["requirements*.txt", "requirements/**/*.txt", "requirements*.in", "requirements/**/*.in"]}
+    patterns:
+      - pattern-regex: (?m)^[ \t]*[^#\s][^\r\n]*
+      - pattern-regex: (?m)^[^#\r\n]*?(?:\b(?:git|hg|svn|bzr)\+[a-z]+:|https?://[^\s#]+/(?:archive|zipball|tarball)/)[^\r\n]*
+      - pattern-not-regex: "[@/][0-9a-f]{40}(?![0-9a-f])"
+
+  - id: download-without-digest
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A program, archive or model is downloaded to disk and nothing in the function checks its digest, so the
+      server decides what runs here. Use `safe_download.download_verified(url, dest, sha256=...)`, or
+      `require_sha256(path, ...)` on a file fetched another way.
+    metadata: {cwe: "CWE-494"}
+    mode: taint
+    pattern-sources:
+      - patterns:
+          - pattern: urllib.request.urlretrieve($URL, ...)
+          - focus-metavariable: $URL
+      - patterns:
+          - pattern-either: &fetches
+              - pattern: requests.get($URL, ...)
+              - pattern: httpx.get($URL, ...)
+              - pattern: httpx.stream($METHOD, $URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+              - pattern: safe_outbound.fetch($URL, ...)
+              - pattern: pooled_request($METHOD, $URL, ...)
+              - pattern: pooled_http.pooled_request($METHOD, $URL, ...)
+              - patterns:
+                  - pattern: $S.get($URL, ...)
+                  - metavariable-regex:
+                      metavariable: $S
+                      regex: (?i)^(.*\.)?_?(\w+_)?(session|http_?client)$
+          # A page, a photo or an API answer has no digest to expect; these are files that run or load.
+          - metavariable-regex:
+              metavariable: $URL
+              regex: (?i).*(\.(exe|msi|dll|so|dylib|zip|tar|t?gz|xz|7z|whl|jar|dmg|pkg|deb|rpm|ps1|sh|bat|py|js|onnx|pth?|bin|gguf|safetensors|ckpt)\b|/releases/|installer|weights|checkpoint|(archive|binary|model|tool|release|download|wheel)_url)
+      # A shared function that takes any URL says what it is for by its name.
+      - patterns:
+          - pattern-either: *fetches
+          - pattern-either:
+              - pattern-inside: |
+                  def $FN(...):
+                    ...
+              - pattern-inside: |
+                  async def $FN(...):
+                    ...
+          - metavariable-regex:
+              metavariable: $FN
+              regex: (?i)^_*(download(_(file|to|url|binary|model|tool|release|archive)\w*)?|install(_\w+)?)$
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $P.write_bytes($X)
+              - pattern: $P.write_text($X, ...)
+              - pattern: $F.write($X)
+              - pattern: shutil.copyfileobj($X, ...)
+              - pattern: urllib.request.urlretrieve($X, ...)
+          - focus-metavariable: $X
+          # The digest is checked in the same function: `hashlib`, or a call named for a digest.
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    def $FN(...):
+                      ...
+                      <... $CHECK(...) ...>
+                      ...
+                - metavariable-regex:
+                    metavariable: $CHECK
+                    regex: (?i).*(hashlib|sha256|digest|checksum)
+          - pattern-not-inside:
+              patterns:
+                - pattern: |
+                    async def $FN(...):
+                      ...
+                      <... $CHECK(...) ...>
+                      ...
+                - metavariable-regex:
+                    metavariable: $CHECK
+                    regex: (?i).*(hashlib|sha256|digest|checksum)

@@ -1,0 +1,128 @@
+# Semgrep rules of the `ai-trust` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: ai-safety-filter-off
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A model safety filter is switched off. Keep the provider default, or record the
+      reason with a `security-exempt:` comment.
+    metadata: {cwe: "CWE-1327"}
+    pattern-either:
+      # `.OFF` alone is too wide: only the harm-threshold enum counts.
+      - patterns:
+          - pattern-either:
+              - pattern: $T.BLOCK_NONE
+              - pattern: $T.OFF
+          - metavariable-regex:
+              metavariable: $T
+              regex: (^|.*\.)HarmBlockThreshold$
+      - pattern: |
+          {..., "threshold": "BLOCK_NONE", ...}
+      - pattern: |
+          {..., "threshold": "OFF", ...}
+      - pattern: $S(..., threshold="BLOCK_NONE", ...)
+      - pattern: $S(..., threshold="OFF", ...)
+      - pattern: $S(..., disable_safety_checker=True, ...)
+
+  # The reply is followed inside one function: through a variable, an f-string, a parse or an attribute.
+  - id: model-reply-run-as-code
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A model's reply reaches `eval`, `exec`, a shell or the text of an SQL statement. Whoever wrote any text
+      the model read can then choose what runs. Let the reply pick an entry of a fixed table, and bind values
+      as SQL parameters.
+    metadata: {cwe: "CWE-1426"}
+    mode: taint
+    options: {taint_assume_safe_numbers: true, taint_assume_safe_booleans: true}
+    pattern-sources: &replies
+      - pattern: $C.messages.create(...)
+      - pattern: $C.messages.parse(...)
+      - pattern: $C.completions.create(...)
+      - pattern: $C.responses.create(...)
+      - pattern: $C.generate_content(...)
+      - pattern: $C.generate_content_async(...)
+      # An app's own wrapper says what it returns by its name.
+      - patterns:
+          - pattern-either:
+              - pattern: $FN(...)
+              - pattern: $O.$FN(...)
+          - metavariable-regex:
+              metavariable: $FN
+              regex: ^_*((ask|call|query|prompt|run)_(the_)?(llm|claude|gpt|gemini)|(ask|prompt)_(the_)?model)(_\w+)?$
+    pattern-sanitizers: &checked
+      # An entry of a fixed table, chosen by the reply.
+      - patterns:
+          - pattern-either:
+              - pattern: $TABLE[...]
+              - pattern: $TABLE.get(...)
+          - metavariable-regex:
+              metavariable: $TABLE
+              regex: ^(\w+\.)*_?[A-Z][A-Z0-9_]*$
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: len(...)
+      - pattern: shlex.quote(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: eval($X, ...)
+              - pattern: exec($X, ...)
+              - pattern: compile($X, ...)
+              - pattern: os.system($X)
+              - pattern: os.popen($X, ...)
+              - pattern: asyncio.create_subprocess_shell($X, ...)
+              - pattern: subprocess.getoutput($X, ...)
+              - pattern: subprocess.getstatusoutput($X, ...)
+              - pattern: subprocess.$RUN($X, ..., shell=True, ...)
+              - patterns:
+                  - pattern: $DB.$EXEC($X, ...)
+                  - metavariable-regex:
+                      metavariable: $EXEC
+                      regex: ^(execute|executemany|executescript|exec_driver_sql)$
+          - focus-metavariable: $X
+          - &refused_unless_listed
+            pattern-not-inside: |
+              if $X not in $ALLOWED:
+                ...
+                raise ...
+              ...
+          - &returned_unless_listed
+            pattern-not-inside: |
+              if $X not in $ALLOWED:
+                ...
+                return ...
+              ...
+          - &inside_if_listed
+            pattern-not-inside: |
+              if $X in $ALLOWED:
+                ...
+
+  # Medium: a reply as one argument of a fixed program (a commit message) can be meant.
+  - id: model-reply-in-subprocess
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A model's reply becomes a program or one of its arguments. A reply that starts with `-` is read as an
+      option, and one that names the program picks what runs. Choose from a fixed table, or pass the text on
+      standard input.
+    metadata: {cwe: "CWE-1426"}
+    mode: taint
+    options: {taint_assume_safe_numbers: true, taint_assume_safe_booleans: true}
+    pattern-sources: *replies
+    pattern-sanitizers: *checked
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.run($X, ...)
+              - pattern: subprocess.Popen($X, ...)
+              - pattern: subprocess.call($X, ...)
+              - pattern: subprocess.check_call($X, ...)
+              - pattern: subprocess.check_output($X, ...)
+          # A shell is `model-reply-run-as-code`.
+          - pattern-not: subprocess.$RUN($X, ..., shell=True, ...)
+          - focus-metavariable: $X
+      - patterns:
+          - pattern: asyncio.create_subprocess_exec(..., $X, ...)
+          - focus-metavariable: $X

@@ -1,0 +1,144 @@
+# Semgrep rules of the `resources` category (the file name is the category). Reference:
+# docs/ratchets/safety/security-ratchet.md. Severity: ERROR is High, WARNING Medium, INFO Low.
+rules:
+  - id: unbounded-image-decode
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Pillow's decompression-bomb limit is removed, so one small file can exhaust memory.
+      Keep `Image.MAX_IMAGE_PIXELS`, or lower it.
+    metadata: {cwe: "CWE-400"}
+    pattern-either:
+      - pattern: $IMG.MAX_IMAGE_PIXELS = None
+      - pattern: $IMG.MAX_IMAGE_PIXELS = 0
+      - pattern: warnings.simplefilter("ignore", $IMG.DecompressionBombWarning)
+      - pattern: warnings.filterwarnings("ignore", category=$IMG.DecompressionBombWarning)
+
+  # The body, upload and decompression rules accept a limit by name: code before the read, or the route's
+  # decorator, that names the declared length or a size limit. A later `len(body) > MAX` is too late: the
+  # memory is spent.
+  - id: request-body-read-without-limit
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A request body is read whole with no limit, so one caller can fill this PC's memory. Read it with
+      `limited_body(request, max_bytes)` or `limited_json(request, max_bytes)` from `src.safe_files.safe_body`,
+      which answer 413 above the limit. For a form, or without the helper, refuse a larger `Content-Length` first.
+      A standard library server compares the declared length with a limit before it reads.
+    metadata: {cwe: "CWE-770"}
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: await $R.body()
+              - pattern: await $R.json()
+              - pattern: await $R.form()
+          - metavariable-regex:
+              metavariable: $R
+              regex: ^(\w+\.)*_?(\w+_)?(request|req)$
+          - pattern-not-regex: '(?i)@[\w.]+\.(?:post|put|patch|delete|api_route)\([^\n#]*(?:content[-_]length|max_?\w*(?:body|bytes|size|upload|length|payload|content|[mk]i?b)|(?:body|upload|size|bytes?|payload|content)_?limit|limit_?\w*(?:body|upload|size|bytes|payload)|too_large)[^\n]*\n(?:(?!\n[ \t]*(?:@|class[ \t]))[\s\S])*'
+          - pattern-not-regex: '(?im)^(?![ \t]*(?:async[ \t]+)?def[ \t])[^\n#]*(?:content[-_]length|max_?\w*(?:body|bytes|size|upload|length|payload|content|[mk]i?b)|(?:body|upload|size|bytes?|payload|content)_?limit|limit_?\w*(?:body|upload|size|bytes|payload)|too_large)(?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*'
+      # The standard library's server: the caller also writes the length that is read.
+      - patterns:
+          - pattern-either:
+              - pattern: $S.rfile.read()
+              - patterns:
+                  - pattern: $S.rfile.read($N)
+                  - pattern-not: $S.rfile.read(min(...))
+                  - metavariable-regex:
+                      metavariable: $N
+                      regex: ^(?!\d+$|_?[A-Z][A-Z0-9_]*$)
+          - pattern-not-regex: '(?im)^(?![ \t]*(?:async[ \t]+)?def[ \t])[^\n#]*(?:max_?\w*(?:body|bytes|size|upload|length|payload|content|[mk]i?b)|(?:body|upload|size|bytes?|payload|content)_?limit|limit_?\w*(?:body|upload|size|bytes|payload)|too_large)(?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*'
+
+  - id: upload-read-without-limit
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An uploaded file is read or copied whole with no limit, so one caller can fill the memory or the disk.
+      Read it with `limited_upload(file, max_bytes)` from `src.safe_files.safe_body`, which answers 413 above the
+      limit; without the helper, read at most the limit plus one byte and answer 413 above it.
+    metadata: {cwe: "CWE-770"}
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: await $F.read()
+                  - pattern: $F.file.read()
+                  - pattern: shutil.copyfileobj($F.file, ...)
+              - pattern-either:
+                  - pattern-inside: |
+                      async def $H(..., $F: $T, ...):
+                        ...
+                  - pattern-inside: |
+                      async def $H(..., $F: $T = $D, ...):
+                        ...
+                  - pattern-inside: |
+                      def $H(..., $F: $T, ...):
+                        ...
+                  - pattern-inside: |
+                      def $H(..., $F: $T = $D, ...):
+                        ...
+              - metavariable-regex:
+                  metavariable: $T
+                  regex: .*\bUploadFile\b
+          # Taken from a form or a list of files: read by name.
+          - patterns:
+              - pattern-either:
+                  - pattern: await $F.read()
+                  - pattern: $F.file.read()
+                  - pattern: shutil.copyfileobj($F.file, ...)
+              - metavariable-regex:
+                  metavariable: $F
+                  regex: (?i)^_?(\w+_)?(upload|uploaded|upload_file|uploaded_file|attachment)$
+      - pattern-not-regex: '(?i)@[\w.]+\.(?:post|put|patch|delete|api_route)\([^\n#]*(?:content[-_]length|max_?\w*(?:body|bytes|size|upload|length|payload|content|[mk]i?b)|(?:body|upload|size|bytes?|payload|content)_?limit|limit_?\w*(?:body|upload|size|bytes|payload)|too_large)[^\n]*\n(?:(?!\n[ \t]*(?:@|class[ \t]))[\s\S])*'
+      - pattern-not-regex: '(?im)^(?![ \t]*(?:async[ \t]+)?def[ \t])[^\n#]*(?:content[-_]length|max_?\w*(?:body|bytes|size|upload|length|payload|content|[mk]i?b)|(?:body|upload|size|bytes?|payload|content)_?limit|limit_?\w*(?:body|upload|size|bytes|payload)|too_large)(?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*'
+
+  - id: decompression-without-limit
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Compressed data is unpacked whole with no limit; a few kilobytes can expand to gigabytes. Pass a
+      largest size (`zlib.decompressobj(wbits=31).decompress(data, MAX_BYTES)`, `.read(MAX_BYTES + 1)`) and
+      refuse what is larger.
+    metadata: {cwe: "CWE-409"}
+    patterns:
+      - pattern-either:
+          - pattern: gzip.decompress(...)
+          - pattern: zlib.decompress(...)
+          - pattern: bz2.decompress(...)
+          - pattern: lzma.decompress(...)
+          - pattern: zlib.decompressobj(...).decompress($DATA)
+          - pattern: gzip.open(...).read()
+          - pattern: gzip.GzipFile(...).read()
+          - patterns:
+              - pattern: $D.decompress($DATA)
+              - pattern-either:
+                  - pattern-inside: |
+                      $D = zlib.decompressobj(...)
+                      ...
+                  - pattern-inside: |
+                      $D = bz2.BZ2Decompressor(...)
+                      ...
+                  - pattern-inside: |
+                      $D = lzma.LZMADecompressor(...)
+                      ...
+          - patterns:
+              - pattern: $Z.read()
+              - pattern-either:
+                  - pattern-inside: |
+                      with gzip.open(...) as $Z:
+                        ...
+                  - pattern-inside: |
+                      with gzip.GzipFile(...) as $Z:
+                        ...
+          - patterns:
+              - pattern: $Z.read($MEMBER, ...)
+              - pattern-either:
+                  - pattern-inside: |
+                      with zipfile.ZipFile(...) as $Z:
+                        ...
+                  - pattern-inside: |
+                      $Z = zipfile.ZipFile(...)
+                      ...
+              # The size a zip declares is checked first; Python stops reading a member at that size.
+              - pattern-not-regex: '(?im)^(?![ \t]*(?:async[ \t]+)?def[ \t])[^\n#]*(?:file_size)(?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*'
+      - pattern-not-regex: '(?im)^(?![ \t]*(?:async[ \t]+)?def[ \t])[^\n#]*(?:max_?\w*(?:body|bytes|size|upload|length|payload|content|[mk]i?b)|(?:body|upload|size|bytes?|payload|content)_?limit|limit_?\w*(?:body|upload|size|bytes|payload)|too_large)(?:(?!\n[ \t]*(?:@|(?:async[ \t]+)?def[ \t]|class[ \t]))[\s\S])*'

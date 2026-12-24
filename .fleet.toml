@@ -8,15 +8,16 @@ description = "Read-only MCP to browse OneDrive."
 tag         = ["→", "OneDrive"]
 
 [vendored]
-security_ratchet = { src = "scripts/ratchets/security_ratchet.py", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "scripts/security_ratchet.py" }
-ratchet_baseline = { src = "scripts/ratchets/ratchet_baseline.py", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "scripts/ratchet_baseline.py" }
-security_rules = { src = "scripts/ratchets/security_rules.yaml", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "scripts/security_rules.yaml" }
-run_ratchets = { src = "scripts/ratchets/run_ratchets.py", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "scripts/run_ratchets.py" }
-security_ratchet_doc = { src = "docs/security-ratchet.md", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "docs/security-ratchet.md" }
-safe_outbound = { src = "src/safe_outbound.py", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "src/safe_outbound.py" }
-webhook_replay = { src = "src/webhook_replay.py", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "src/webhook_replay.py" }
-security_contract = { src = "tests/security/_security_contract.py", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "tests/security/_security_contract.py" }
-security_contract_template = { src = "tests/security/test_security_contract.py.template", sha = "6eb88a26d3de361324c6af0d2e617a7de18a4b1c", dest = "tests/security/test_security_contract.py.template" }
+security_ratchet = { src = "scripts/ratchets/security_ratchet.py", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "scripts/security_ratchet.py" }
+ratchet_baseline = { src = "scripts/ratchets/ratchet_baseline.py", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "scripts/ratchet_baseline.py" }
+security_rules = { src = "scripts/ratchets/security_rules", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "scripts/security_rules" }
+run_ratchets = { src = "scripts/ratchets/run_ratchets.py", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "scripts/run_ratchets.py" }
+security_ratchet_doc = { src = "docs/ratchets/safety/security-ratchet.md", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "docs/security-ratchet.md" }
+safe_outbound = { src = "src/safe_outbound.py", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "src/safe_outbound.py" }
+webhook_replay = { src = "src/webhook_replay.py", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "src/webhook_replay.py" }
+security_contract = { src = "tests/api/security/_security_contract.py", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "tests/api/security/_security_contract.py" }
+security_contract_template = { src = "tests/api/security/test_security_contract.py.template", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "tests/api/security/test_security_contract.py.template" }
+safe_body = { src = "src/safe_files/safe_body.py", sha = "895aa122f45cb7655427b0e9890beee7d8db6140", dest = "src/onedrive_mcp/safe_body.py" }
 
 [security_ratchet]
 enabled = true
